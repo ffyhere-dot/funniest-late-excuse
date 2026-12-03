@@ -66,23 +66,41 @@ def output_candidates() -> list[str]:
 
 
 def main() -> int:
-    # Try each candidate in order: a /output that exists yet is
-    # read-only would still crash on the write itself, so a failed
-    # write (not just a failed makedirs) moves on to ./output, and
-    # only a failure of every candidate is an error.
+    # Try each candidate in order. Only a failure to *open* a candidate
+    # (e.g. no sandbox /output directory locally, or a read-only
+    # /output) moves on to ./output. Once a file has been opened, a
+    # failed write would leave a truncated entry.txt at the graded
+    # path, so that is a hard error, not a reason to fall back and
+    # report success against a different file. Likewise, chmod only
+    # sets the file mode after the content is already on disk: a chmod
+    # failure must not discard a good entry or trigger a fallback.
     last_error: OSError | None = None
     path = ""
     for candidate in output_candidates():
         try:
             os.makedirs(os.path.dirname(candidate), exist_ok=True)
-            with open(candidate, "w", encoding="utf-8", newline="") as handle:
-                handle.write(LINE)
-            os.chmod(candidate, 0o644)
-            path = candidate
-            break
+            handle = open(candidate, "w", encoding="utf-8", newline="")
         except OSError as exc:
             last_error = exc
             continue
+        try:
+            with handle:
+                handle.write(LINE)
+        except OSError as exc:
+            try:
+                os.unlink(candidate)
+            except OSError:
+                pass
+            print(f"error: could not write entry.txt: {exc}", file=sys.stderr)
+            return 1
+        try:
+            os.chmod(candidate, 0o644)
+        except OSError as exc:
+            print(
+                f"warning: could not chmod {candidate}: {exc}", file=sys.stderr
+            )
+        path = candidate
+        break
     else:
         print(f"error: could not write entry.txt: {last_error}", file=sys.stderr)
         return 1
